@@ -102,10 +102,12 @@ data class HouseholdBudgetItemResponse(
     }
 }
 
-// 대시보드 한 화면에 필요한 전체 데이터 — 수입 + 예산 항목(고정비/자산/지출예정액/구독료)을 한 번에 응답
+// 대시보드 한 화면에 필요한 전체 데이터 — 수입 + 예산 항목(고정비/자산/지출예정액/구독료) + 투자 현황을 한 번에 응답
 data class HouseholdBudgetOverviewResponse(
     val incomes: List<HouseholdIncomeResponse>,
-    val items: List<HouseholdBudgetItemResponse>
+    val items: List<HouseholdBudgetItemResponse>,
+    // 투자 현황(증권 계좌 종목/예수금) — HouseholdHoldingService가 채움(컨트롤러에서 합쳐서 응답)
+    val holdings: List<HouseholdHoldingResponse> = emptyList()
 )
 
 // 프론트 localStorage 캐시 검증용 — WeightMetaResponse와 동일 패턴. count는 수입+예산 항목 개수 합,

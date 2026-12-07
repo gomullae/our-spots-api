@@ -11,5 +11,7 @@ enum class BackupTable(val tableName: String) {
     SCHEDULE_EVENTS("schedule_events"),
     HOUSEHOLD_INCOMES("household_incomes"),
     HOUSEHOLD_BUDGET_ITEMS("household_budget_items"),
-    HOUSEHOLD_HISTORY("household_history")
+    HOUSEHOLD_HISTORY("household_history"),
+    HOUSEHOLD_HOLDINGS("household_holdings"),
+    HOUSEHOLD_HOLDING_HISTORY("household_holding_history")
 }

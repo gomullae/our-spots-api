@@ -35,6 +35,35 @@ data class HouseholdItemSummary(
     val memo: String?
 )
 
+// 투자 현황 요약 알림용 — HouseholdPayer/HouseholdHoldingKind 등 도메인 타입을 common 계층에 끌어들이지 않도록
+// 라벨/손익/보유일/수익률은 호출부(HouseholdHoldingService)가 미리 계산해서 넘김. 수익률은 퍼센트 값(2.4 = +2.4%)이고
+// 투자원금이 0이라 계산이 불가능하면 null
+data class HoldingLineSummary(val name: String, val profit: Long, val profitRatePercent: Double?, val holdingDays: Long?)
+
+data class OwnerHoldingSummary(
+    val ownerLabel: String,
+    val accountTotal: Long,
+    val investEvaluation: Long,
+    val investProfit: Long,
+    val investProfitRatePercent: Double?,
+    val cash: Long,
+    val lines: List<HoldingLineSummary>
+)
+
+data class HoldingSummaryReport(
+    // "12/7" 같은 기준일 표기
+    val asOfText: String,
+    val accountTotal: Long,
+    val investPrincipal: Long,
+    val investEvaluation: Long,
+    val investProfit: Long,
+    val investProfitRatePercent: Double?,
+    val cash: Long,
+    val owners: List<OwnerHoldingSummary>,
+    // 시세가 오래된(7일 이상) 종목 — "카카오(11/28)" 형태로 이미 가공돼서 넘어옴
+    val staleNotes: List<String>
+)
+
 @Service
 class TelegramNotificationService(
     @Value("\${app.telegram.bot-token}") private val botToken: String,
@@ -57,6 +86,8 @@ class TelegramNotificationService(
         private const val MAX_MESSAGE_LENGTH = 300
         // 주간 정산은 본인이 의도적으로 누르는 리포트 성격이라 좀 더 넉넉하게
         private const val WEEKLY_SUMMARY_MAX_LENGTH = 800
+        // 투자 현황은 종목이 늘면 주간 정산보다 길어질 수 있어서 별도 상한(텔레그램 메시지 하드 리밋은 4096자)
+        private const val HOLDING_SUMMARY_MAX_LENGTH = 1800
         // 동일 IP의 반복 비정상 접근은 이 기간 동안 최초 1건만 알림 (도배 방지, DB 로그는 매번 그대로 기록됨)
         private val ACCESS_DENIED_COOLDOWN = Duration.ofMinutes(10)
     }
@@ -239,6 +270,49 @@ class TelegramNotificationService(
     }
 
     // 추가/삭제 알림이 공유하는 본문 줄(항목명+금액/업체명/대상자/이체일/비고) — 헤더 줄(이모지+구분)만 다름
+    // 투자 현황 요약 — 가계 현황 항목 알림과 달리 수정마다 자동으로 보내지 않고, 관리자가 "텔레그램 보내기"를
+    // 직접 눌렀을 때만 발송(업데이트를 다 끝낸 뒤 한 번만 공유하려는 의도, 주간 정산과 동일한 수동 방식).
+    // 가계부 채팅방(expenseChatId)으로 감
+    fun notifyHoldingSummary(report: HoldingSummaryReport) {
+        val sb = StringBuilder()
+        sb.append("📈 <b>투자 현황</b> (${escapeHtml(report.asOfText)} 기준)\n\n")
+        sb.append("전체 계좌 총액 ${format(report.accountTotal)}원\n")
+        sb.append("- 투자 ${format(report.investEvaluation)}원 (원금 ${format(report.investPrincipal)}원, 손익 ${profitText(report.investProfit, report.investProfitRatePercent)})\n")
+        sb.append("- 예수금 ${format(report.cash)}원\n")
+
+        report.owners.forEach { owner ->
+            sb.append("\n<b>${escapeHtml(owner.ownerLabel)}</b> 총액 ${format(owner.accountTotal)}원\n")
+            if (owner.lines.isNotEmpty()) {
+                sb.append("- 투자 ${format(owner.investEvaluation)}원 (손익 ${profitText(owner.investProfit, owner.investProfitRatePercent)})\n")
+                owner.lines.forEach { line ->
+                    sb.append("  · ${escapeHtml(truncate(line.name, 30))} ${profitText(line.profit, line.profitRatePercent)}")
+                    line.holdingDays?.let { sb.append(" · ${it}일") }
+                    sb.append("\n")
+                }
+            }
+            if (owner.cash > 0) sb.append("- 예수금 ${format(owner.cash)}원\n")
+        }
+
+        if (report.staleNotes.isNotEmpty()) {
+            sb.append("\n⚠ 오래된 시세(7일 이상): ${escapeHtml(report.staleNotes.joinToString(", "))}\n")
+        }
+
+        send(sb.toString().trimEnd(), maxLength = HOLDING_SUMMARY_MAX_LENGTH, chatId = expenseChatId.ifBlank { defaultChatId })
+    }
+
+    // "+300,000원 / +2.4%" 또는 수익률 계산 불가(원금 0)면 "+300,000원"만
+    private fun profitText(profit: Long, ratePercent: Double?): String {
+        val amountText = when {
+            profit > 0 -> "+${format(profit)}원"
+            profit < 0 -> "-${format(-profit)}원"
+            else -> "0원"
+        }
+        if (ratePercent == null) return amountText
+        // -0.04% 같은 값이 "-0.0%"로 찍히지 않게 반올림 결과가 0이면 부호 없이 표기
+        val rateText = if (kotlin.math.abs(ratePercent) < 0.05) "0.0" else "%+.1f".format(java.util.Locale.US, ratePercent)
+        return "$amountText / $rateText%"
+    }
+
     private fun appendHouseholdItemSummary(sb: StringBuilder, summary: HouseholdItemSummary) {
         sb.append("${escapeHtml(truncate(summary.label, 60))} ${format(summary.amount)}원\n")
         summary.vendor?.let { sb.append("업체명: ${escapeHtml(truncate(it, 60))}\n") }

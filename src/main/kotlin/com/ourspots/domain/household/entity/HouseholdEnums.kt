@@ -37,3 +37,7 @@ enum class HouseholdAutoDebitSource {
     KB_CARD,          // 국민카드
     OTHER             // 기타
 }
+
+// household_holdings(투자 현황) 행 종류 — STOCK: 개별 종목(투자원금/평가금액으로 손익·수익률 계산),
+// CASH: 증권 계좌에 현금으로 대기 중인 예수금(투자한 돈이 아니라서 원금/매수일 개념이 없고 손익 계산에서 제외)
+enum class HouseholdHoldingKind { STOCK, CASH }

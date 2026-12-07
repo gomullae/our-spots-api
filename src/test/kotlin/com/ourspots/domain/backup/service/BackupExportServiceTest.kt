@@ -26,6 +26,8 @@ import com.ourspots.domain.household.entity.HouseholdPayer
 import com.ourspots.domain.household.entity.HouseholdSectionType
 import com.ourspots.domain.household.repository.HouseholdBudgetItemRepository
 import com.ourspots.domain.household.repository.HouseholdHistoryRepository
+import com.ourspots.domain.household.repository.HouseholdHoldingHistoryRepository
+import com.ourspots.domain.household.repository.HouseholdHoldingRepository
 import com.ourspots.domain.household.repository.HouseholdIncomeRepository
 import com.ourspots.domain.place.entity.Place
 import com.ourspots.domain.place.entity.PlaceType
@@ -88,6 +90,12 @@ class BackupExportServiceTest {
 
     @MockK
     private lateinit var householdHistoryRepository: HouseholdHistoryRepository
+
+    @MockK
+    private lateinit var householdHoldingRepository: HouseholdHoldingRepository
+
+    @MockK
+    private lateinit var householdHoldingHistoryRepository: HouseholdHoldingHistoryRepository
 
     // 실제 암복호화 라운드트립까지 검증하려고 mock이 아니라 진짜 컨버터를 씀(SpyK라야 @InjectMockKs가 주입해줌) —
     // 테스트 전용 키(EncryptedLongConverterTest와 동일한 방식), 운영 키와 무관

@@ -680,4 +680,92 @@ class TelegramNotificationServiceTest {
             assertTrue(text.contains("비고: 매년 6/7 결제"))
         }
     }
+
+    @Nested
+    @DisplayName("notifyHoldingSummary")
+    inner class NotifyHoldingSummary {
+
+        private fun report(staleNotes: List<String> = emptyList()) = HoldingSummaryReport(
+            asOfText = "12/7",
+            accountTotal = 15_000_000L,
+            investPrincipal = 12_400_000L,
+            investEvaluation = 12_700_000L,
+            investProfit = 300_000L,
+            investProfitRatePercent = 2.419,
+            cash = 2_300_000L,
+            owners = listOf(
+                OwnerHoldingSummary(
+                    ownerLabel = "진우",
+                    accountTotal = 10_000_000L,
+                    investEvaluation = 8_500_000L,
+                    investProfit = 400_000L,
+                    investProfitRatePercent = 4.94,
+                    cash = 1_500_000L,
+                    lines = listOf(
+                        HoldingLineSummary("삼성전자", 350_000L, 13.46, 418L),
+                        HoldingLineSummary("엔비디아", -200_000L, -10.0, null)
+                    )
+                ),
+                OwnerHoldingSummary("초영", 800_000L, 0L, 0L, null, 800_000L, emptyList())
+            ),
+            staleNotes = staleNotes
+        )
+
+        @Test
+        fun notifyHoldingSummary_shouldShowTotalsSplitIntoInvestAndCash() {
+            val service = newService()
+
+            service.notifyHoldingSummary(report())
+
+            val text = capturedText()
+            assertTrue(text.contains("투자 현황"))
+            assertTrue(text.contains("12/7 기준"))
+            assertTrue(text.contains("전체 계좌 총액 15,000,000원"))
+            assertTrue(text.contains("투자 12,700,000원 (원금 12,400,000원, 손익 +300,000원 / +2.4%)"))
+            assertTrue(text.contains("예수금 2,300,000원"))
+        }
+
+        @Test
+        fun notifyHoldingSummary_shouldShowPerStockProfitRateAndHoldingDays() {
+            val service = newService()
+
+            service.notifyHoldingSummary(report())
+
+            val text = capturedText()
+            assertTrue(text.contains("삼성전자 +350,000원 / +13.5% · 418일"))
+            // 매수일이 없는 종목은 보유일을 생략하고, 손실은 - 부호로 표시
+            assertTrue(text.contains("엔비디아 -200,000원 / -10.0%"))
+            assertFalse(text.contains("엔비디아 -200,000원 / -10.0% ·"))
+        }
+
+        @Test
+        fun notifyHoldingSummary_whenOwnerHasOnlyCash_shouldOmitInvestLine() {
+            val service = newService()
+
+            service.notifyHoldingSummary(report())
+
+            val text = capturedText()
+            assertTrue(text.contains("초영</b> 총액 800,000원"))
+            // 진우는 투자 줄이 있고 초영은 종목이 없어 투자 줄이 없음 — "- 투자 ... (손익" 줄은 정확히 전체 1줄 + 진우 1줄
+            assertEquals(2, Regex("- 투자 ").findAll(text).count())
+        }
+
+        @Test
+        fun notifyHoldingSummary_whenStaleNotes_shouldAppendWarningLine() {
+            val service = newService()
+
+            service.notifyHoldingSummary(report(staleNotes = listOf("카카오(11/28)")))
+
+            assertTrue(capturedText().contains("오래된 시세(7일 이상): 카카오(11/28)"))
+        }
+
+        @Test
+        fun notifyHoldingSummary_whenExpenseChatIdConfigured_shouldSendThere() {
+            val service = newService(chatId = "default-chat", expenseChatId = "expense-group-chat")
+
+            service.notifyHoldingSummary(report())
+
+            assertEquals("expense-group-chat", capturedBody()["chat_id"])
+        }
+    }
 }

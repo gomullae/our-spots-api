@@ -10,6 +10,8 @@ import com.ourspots.domain.expense.repository.ExpenseRecordRepository
 import com.ourspots.domain.feedback.repository.FeedbackRepository
 import com.ourspots.domain.household.repository.HouseholdBudgetItemRepository
 import com.ourspots.domain.household.repository.HouseholdHistoryRepository
+import com.ourspots.domain.household.repository.HouseholdHoldingHistoryRepository
+import com.ourspots.domain.household.repository.HouseholdHoldingRepository
 import com.ourspots.domain.household.repository.HouseholdIncomeRepository
 import com.ourspots.domain.place.repository.PlaceRepository
 import com.ourspots.domain.schedule.repository.ScheduleEventRepository
@@ -39,6 +41,8 @@ class BackupExportService(
     private val householdIncomeRepository: HouseholdIncomeRepository,
     private val householdBudgetItemRepository: HouseholdBudgetItemRepository,
     private val householdHistoryRepository: HouseholdHistoryRepository,
+    private val householdHoldingRepository: HouseholdHoldingRepository,
+    private val householdHoldingHistoryRepository: HouseholdHoldingHistoryRepository,
     private val encryptedLongConverter: EncryptedLongConverter
 ) {
     companion object {
@@ -187,6 +191,42 @@ class BackupExportService(
                             it.id, it.itemType.name, it.itemId, it.action.name, it.sectionType?.name, it.assetKind?.name,
                             it.label, it.vendor, encryptedLongConverter.convertToDatabaseColumn(it.amount), it.payer?.name,
                             it.autoDebitBank?.name, it.debitDay, it.account?.name, it.plannedMonth, it.memo, it.createdAt.toString()
+                        )
+                    }
+            )
+
+            // 투자 현황 — principal/evaluation은 household_budget_items.amount와 같은 이유로 재암호화한 값을 내보냄
+            BackupTable.HOUSEHOLD_HOLDINGS -> TableData(
+                listOf(
+                    "id", "kind", "owner", "name", "broker", "principal", "evaluation", "purchaseDate",
+                    "priceUpdatedAt", "memo", "createdAt", "updatedAt", "deletedAt"
+                ),
+                since(period, { householdHoldingRepository.findAllForDashboard(true) }) { householdHoldingRepository.findAllIncludingDeletedSince(cutoff) }
+                    .sortedByDescending { it.createdAt }
+                    .map {
+                        listOf(
+                            it.id, it.kind.name, it.owner.name, it.name, it.broker,
+                            it.principal?.let { value -> encryptedLongConverter.convertToDatabaseColumn(value) },
+                            encryptedLongConverter.convertToDatabaseColumn(it.evaluation), it.purchaseDate?.toString(),
+                            it.priceUpdatedAt.toString(), it.memo, it.createdAt.toString(), it.updatedAt.toString(), it.deletedAt?.toString()
+                        )
+                    }
+            )
+
+            // append-only 로그라 소프트 삭제(deletedAt) 개념 자체가 없음
+            BackupTable.HOUSEHOLD_HOLDING_HISTORY -> TableData(
+                listOf(
+                    "id", "holdingId", "action", "kind", "owner", "name", "broker", "principal", "evaluation",
+                    "purchaseDate", "memo", "createdAt"
+                ),
+                since(period, { householdHoldingHistoryRepository.findAll() }) { householdHoldingHistoryRepository.findAllSince(cutoff) }
+                    .sortedByDescending { it.createdAt }
+                    .map {
+                        listOf(
+                            it.id, it.holdingId, it.action.name, it.kind.name, it.owner.name, it.name, it.broker,
+                            it.principal?.let { value -> encryptedLongConverter.convertToDatabaseColumn(value) },
+                            encryptedLongConverter.convertToDatabaseColumn(it.evaluation), it.purchaseDate?.toString(),
+                            it.memo, it.createdAt.toString()
                         )
                     }
             )
