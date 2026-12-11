@@ -23,7 +23,8 @@ import org.springframework.transaction.annotation.Transactional
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoUnit
+import java.time.format.TextStyle
+import java.util.Locale
 
 @Service
 @Transactional(readOnly = true)
@@ -117,7 +118,9 @@ class HouseholdHoldingService(
         val cash = holdings.filter { it.kind == HouseholdHoldingKind.CASH }
 
         val owners = listOf(HouseholdPayer.JINWOO, HouseholdPayer.CHOYOUNG).mapNotNull { owner ->
-            val ownerStocks = stocks.filter { it.owner == owner }.sortedByDescending { it.evaluation }
+            // 투자원금 큰 순(같으면 평가금액 큰 순, 그래도 같으면 등록순) — 원금이 비어있는 종목은 0으로 취급
+            val ownerStocks = stocks.filter { it.owner == owner }
+                .sortedWith(compareByDescending<HouseholdHolding> { it.principal ?: 0L }.thenByDescending { it.evaluation }.thenBy { it.id })
             val ownerCash = cash.filter { it.owner == owner }.sumOf { it.evaluation }
             if (ownerStocks.isEmpty() && ownerCash == 0L) return@mapNotNull null
 
@@ -126,6 +129,7 @@ class HouseholdHoldingService(
             OwnerHoldingSummary(
                 ownerLabel = ownerLabel(owner),
                 accountTotal = evaluation + ownerCash,
+                investPrincipal = principal,
                 investEvaluation = evaluation,
                 investProfit = evaluation - principal,
                 investProfitRatePercent = ratePercent(evaluation - principal, principal),
@@ -134,9 +138,10 @@ class HouseholdHoldingService(
                     val stockPrincipal = stock.principal ?: 0L
                     HoldingLineSummary(
                         name = stock.name,
+                        principal = stockPrincipal,
+                        evaluation = stock.evaluation,
                         profit = stock.evaluation - stockPrincipal,
-                        profitRatePercent = ratePercent(stock.evaluation - stockPrincipal, stockPrincipal),
-                        holdingDays = stock.purchaseDate?.let { ChronoUnit.DAYS.between(it, today) }
+                        profitRatePercent = ratePercent(stock.evaluation - stockPrincipal, stockPrincipal)
                     )
                 }
             )
@@ -152,7 +157,7 @@ class HouseholdHoldingService(
             .map { "${it.name}(${it.priceUpdatedAt.toLocalDate().format(MONTH_DAY)})" }
 
         return HoldingSummaryReport(
-            asOfText = today.format(MONTH_DAY),
+            asOfText = "${today.format(MONTH_DAY)}(${today.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.KOREAN)})",
             accountTotal = totalEvaluation + totalCash,
             investPrincipal = totalPrincipal,
             investEvaluation = totalEvaluation,

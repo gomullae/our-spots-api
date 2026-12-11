@@ -11,6 +11,7 @@ import org.springframework.web.client.RestTemplate
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 
 // 카테고리(식비/생활비)별 지출 합계 + 결제자(진우/초영) 구분 합계
 // subsidyTotal(지원금)은 진우/초영 어느 쪽 지출도 아닌 별도 항목 — total(진우+초영-지원금)에서는
@@ -36,13 +37,20 @@ data class HouseholdItemSummary(
 )
 
 // 투자 현황 요약 알림용 — HouseholdPayer/HouseholdHoldingKind 등 도메인 타입을 common 계층에 끌어들이지 않도록
-// 라벨/손익/보유일/수익률은 호출부(HouseholdHoldingService)가 미리 계산해서 넘김. 수익률은 퍼센트 값(2.4 = +2.4%)이고
+// 라벨/손익/수익률은 호출부(HouseholdHoldingService)가 미리 계산해서 넘김. 수익률은 퍼센트 값(2.4 = +2.4%)이고
 // 투자원금이 0이라 계산이 불가능하면 null
-data class HoldingLineSummary(val name: String, val profit: Long, val profitRatePercent: Double?, val holdingDays: Long?)
+data class HoldingLineSummary(
+    val name: String,
+    val principal: Long,
+    val evaluation: Long,
+    val profit: Long,
+    val profitRatePercent: Double?
+)
 
 data class OwnerHoldingSummary(
     val ownerLabel: String,
     val accountTotal: Long,
+    val investPrincipal: Long,
     val investEvaluation: Long,
     val investProfit: Long,
     val investProfitRatePercent: Double?,
@@ -51,7 +59,7 @@ data class OwnerHoldingSummary(
 )
 
 data class HoldingSummaryReport(
-    // "12/7" 같은 기준일 표기
+    // "12/7(월)" 같은 기준일 표기
     val asOfText: String,
     val accountTotal: Long,
     val investPrincipal: Long,
@@ -86,8 +94,9 @@ class TelegramNotificationService(
         private const val MAX_MESSAGE_LENGTH = 300
         // 주간 정산은 본인이 의도적으로 누르는 리포트 성격이라 좀 더 넉넉하게
         private const val WEEKLY_SUMMARY_MAX_LENGTH = 800
-        // 투자 현황은 종목이 늘면 주간 정산보다 길어질 수 있어서 별도 상한(텔레그램 메시지 하드 리밋은 4096자)
-        private const val HOLDING_SUMMARY_MAX_LENGTH = 1800
+        // 투자 현황은 종목이 늘면 주간 정산보다 길어질 수 있어서 별도 상한(텔레그램 메시지 하드 리밋은 4096자).
+        // 종목당 2줄 + <b>/<i>/<blockquote> 태그도 길이에 포함되므로 종목 20개 안팎까지 들어가는 값
+        private const val HOLDING_SUMMARY_MAX_LENGTH = 3800
         // 동일 IP의 반복 비정상 접근은 이 기간 동안 최초 1건만 알림 (도배 방지, DB 로그는 매번 그대로 기록됨)
         private val ACCESS_DENIED_COOLDOWN = Duration.ofMinutes(10)
     }
@@ -275,43 +284,72 @@ class TelegramNotificationService(
     // 가계부 채팅방(expenseChatId)으로 감
     fun notifyHoldingSummary(report: HoldingSummaryReport) {
         val sb = StringBuilder()
-        sb.append("📈 <b>투자 현황</b> (${escapeHtml(report.asOfText)} 기준)\n\n")
-        sb.append("전체 계좌 총액 ${format(report.accountTotal)}원\n")
-        sb.append("- 투자 ${format(report.investEvaluation)}원 (원금 ${format(report.investPrincipal)}원, 손익 ${profitText(report.investProfit, report.investProfitRatePercent)})\n")
-        sb.append("- 예수금 ${format(report.cash)}원\n")
+        sb.append("📈 <b>투자 현황</b> · ${escapeHtml(report.asOfText)}\n\n")
 
+        val hasStocks = report.owners.any { it.lines.isNotEmpty() }
+        sb.append("💰 <b>총 계좌 ${format(report.accountTotal)}원</b>\n")
+        if (hasStocks) sb.append("${investLine(report.investEvaluation, report.investProfit, report.investProfitRatePercent)}\n")
+        val cashPercent = if (report.accountTotal > 0) " (${(report.cash * 100.0 / report.accountTotal).roundToInt()}%)" else ""
+        sb.append("예수금 ${format(report.cash)}원$cashPercent\n")
+
+        // 대상자가 한 명뿐이면 위 전체 요약과 똑같은 숫자를 또 보여주게 되므로 대상자 합계 줄은 생략
+        val showOwnerTotals = report.owners.size > 1
         report.owners.forEach { owner ->
-            sb.append("\n<b>${escapeHtml(owner.ownerLabel)}</b> 총액 ${format(owner.accountTotal)}원\n")
-            if (owner.lines.isNotEmpty()) {
-                sb.append("- 투자 ${format(owner.investEvaluation)}원 (손익 ${profitText(owner.investProfit, owner.investProfitRatePercent)})\n")
-                owner.lines.forEach { line ->
-                    sb.append("  · ${escapeHtml(truncate(line.name, 30))} ${profitText(line.profit, line.profitRatePercent)}")
-                    line.holdingDays?.let { sb.append(" · ${it}일") }
-                    sb.append("\n")
-                }
+            val hasLines = owner.lines.isNotEmpty()
+            if (!showOwnerTotals && !hasLines) return@forEach
+
+            sb.append("\n━━ 👤 <b>${escapeHtml(owner.ownerLabel)}</b> ━━\n")
+            if (showOwnerTotals) {
+                sb.append("계좌 ${format(owner.accountTotal)}원\n")
+                if (hasLines) sb.append("${investLine(owner.investEvaluation, owner.investProfit, owner.investProfitRatePercent)}\n")
+                if (owner.cash > 0) sb.append("예수금 ${format(owner.cash)}원\n")
             }
-            if (owner.cash > 0) sb.append("- 예수금 ${format(owner.cash)}원\n")
+            if (hasLines) {
+                sb.append("\n")
+                owner.lines.forEach { sb.append("${holdingLineText(it)}\n") }
+            }
         }
 
         if (report.staleNotes.isNotEmpty()) {
-            sb.append("\n⚠ 오래된 시세(7일 이상): ${escapeHtml(report.staleNotes.joinToString(", "))}\n")
+            sb.append("\n<i>⚠ 오래된 시세(7일 이상): ${escapeHtml(report.staleNotes.joinToString(", "))}</i>\n")
         }
 
         send(sb.toString().trimEnd(), maxLength = HOLDING_SUMMARY_MAX_LENGTH, chatId = expenseChatId.ifBlank { defaultChatId })
     }
 
-    // "+300,000원 / +2.4%" 또는 수익률 계산 불가(원금 0)면 "+300,000원"만
-    private fun profitText(profit: Long, ratePercent: Double?): String {
-        val amountText = when {
-            profit > 0 -> "+${format(profit)}원"
-            profit < 0 -> "-${format(-profit)}원"
-            else -> "0원"
-        }
-        if (ratePercent == null) return amountText
-        // -0.04% 같은 값이 "-0.0%"로 찍히지 않게 반올림 결과가 0이면 부호 없이 표기
-        val rateText = if (kotlin.math.abs(ratePercent) < 0.05) "0.0" else "%+.1f".format(java.util.Locale.US, ratePercent)
-        return "$amountText / $rateText%"
+    // "투자 3,817,246원  🔵▼ -23,346 (-0.6%)" — 수익률 계산 불가(원금 0)면 괄호 생략
+    private fun investLine(evaluation: Long, profit: Long, ratePercent: Double?): String =
+        "투자 ${format(evaluation)}원  ${directionMark(profit)} ${signedAmount(profit)}" +
+            (ratePercent?.let { " (${rateText(it)})" } ?: "")
+
+    // 종목 1줄: "🔵 쿠팡  -2.2%  -21,592원" (수익률 계산 불가면 수익률 생략)
+    private fun holdingLineText(line: HoldingLineSummary): String {
+        val rate = line.profitRatePercent?.let { "  ${rateText(it)}" } ?: ""
+        return "${directionDot(line.profit)} ${escapeHtml(truncate(line.name, 30))}$rate  ${signedAmount(line.profit)}원"
     }
+
+    // 텔레그램은 글자 색을 못 바꾸므로 이모지로 방향/색을 표시 — 한국 증권 앱 관례대로 상승 빨강, 하락 파랑
+    private fun directionDot(profit: Long): String = when {
+        profit > 0 -> "🔴"
+        profit < 0 -> "🔵"
+        else -> "⚪"
+    }
+
+    private fun directionMark(profit: Long): String = when {
+        profit > 0 -> "🔴▲"
+        profit < 0 -> "🔵▼"
+        else -> "➖"
+    }
+
+    private fun signedAmount(value: Long): String = when {
+        value > 0 -> "+${format(value)}"
+        value < 0 -> "-${format(-value)}"
+        else -> "0"
+    }
+
+    // -0.04% 같은 값이 "-0.0%"로 찍히지 않게 반올림 결과가 0이면 부호 없이 표기
+    private fun rateText(ratePercent: Double): String =
+        if (kotlin.math.abs(ratePercent) < 0.05) "0.0%" else "%+.1f%%".format(java.util.Locale.US, ratePercent)
 
     private fun appendHouseholdItemSummary(sb: StringBuilder, summary: HouseholdItemSummary) {
         sb.append("${escapeHtml(truncate(summary.label, 60))} ${format(summary.amount)}원\n")

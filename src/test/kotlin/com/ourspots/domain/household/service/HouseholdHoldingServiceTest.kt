@@ -155,12 +155,37 @@ class HouseholdHoldingServiceTest {
             val jinwoo = report.owners.first { it.ownerLabel == "진우" }
             assertEquals(4_750_000L + 1_500_000L, jinwoo.accountTotal)
             assertEquals(1_500_000L, jinwoo.cash)
-            // 종목은 평가금액 큰 순
+            assertEquals(4_600_000L, jinwoo.investPrincipal)
+            // 종목은 투자원금 큰 순
             assertEquals(listOf("삼성전자", "엔비디아"), jinwoo.lines.map { it.name })
-            assertEquals(418L, jinwoo.lines.first().holdingDays)
-            assertNull(jinwoo.lines.last().holdingDays)
+            assertEquals(2_600_000L, jinwoo.lines.first().principal)
+            assertEquals(2_950_000L, jinwoo.lines.first().evaluation)
             assertEquals(350_000L, jinwoo.lines.first().profit)
             assertEquals(13.46, jinwoo.lines.first().profitRatePercent!!, 0.01)
+        }
+
+        @Test
+        fun buildReport_shouldSortStocksByPrincipalDescendingNotByEvaluation() {
+            val holdings = listOf(
+                // 평가금액은 A가 더 크지만 투자원금은 B가 더 큼 → B가 먼저
+                stock(id = 1, name = "A", principal = 1_000_000L, evaluation = 3_000_000L),
+                stock(id = 2, name = "B", principal = 2_000_000L, evaluation = 1_000_000L),
+                // 원금이 같으면 평가금액 큰 순
+                stock(id = 3, name = "C", principal = 500_000L, evaluation = 400_000L),
+                stock(id = 4, name = "D", principal = 500_000L, evaluation = 600_000L)
+            )
+
+            val report = service.buildReport(holdings, today)
+
+            assertEquals(listOf("B", "A", "D", "C"), report.owners.first().lines.map { it.name })
+        }
+
+        @Test
+        fun buildReport_shouldFormatAsOfTextWithKoreanDayOfWeek() {
+            val report = service.buildReport(listOf(stock(name = "삼성전자", principal = 100L, evaluation = 110L)), today)
+
+            // 2026-12-07은 월요일
+            assertEquals("12/7(월)", report.asOfText)
         }
 
         @Test

@@ -685,29 +685,34 @@ class TelegramNotificationServiceTest {
     @DisplayName("notifyHoldingSummary")
     inner class NotifyHoldingSummary {
 
-        private fun report(staleNotes: List<String> = emptyList()) = HoldingSummaryReport(
-            asOfText = "12/7",
-            accountTotal = 15_000_000L,
-            investPrincipal = 12_400_000L,
-            investEvaluation = 12_700_000L,
-            investProfit = 300_000L,
-            investProfitRatePercent = 2.419,
-            cash = 2_300_000L,
-            owners = listOf(
-                OwnerHoldingSummary(
-                    ownerLabel = "진우",
-                    accountTotal = 10_000_000L,
-                    investEvaluation = 8_500_000L,
-                    investProfit = 400_000L,
-                    investProfitRatePercent = 4.94,
-                    cash = 1_500_000L,
-                    lines = listOf(
-                        HoldingLineSummary("삼성전자", 350_000L, 13.46, 418L),
-                        HoldingLineSummary("엔비디아", -200_000L, -10.0, null)
-                    )
-                ),
-                OwnerHoldingSummary("초영", 800_000L, 0L, 0L, null, 800_000L, emptyList())
-            ),
+        private val jinwoo = OwnerHoldingSummary(
+            ownerLabel = "진우",
+            accountTotal = 6_250_000L,
+            investPrincipal = 4_600_000L,
+            investEvaluation = 4_750_000L,
+            investProfit = 150_000L,
+            investProfitRatePercent = 3.26,
+            cash = 1_500_000L,
+            // 서비스가 투자원금 큰 순으로 정렬해서 넘겨줌 — 알림은 받은 순서 그대로 보여줘야 함
+            lines = listOf(
+                HoldingLineSummary("삼성전자", 2_600_000L, 2_950_000L, 350_000L, 13.46),
+                HoldingLineSummary("엔비디아", 2_000_000L, 1_800_000L, -200_000L, -10.0)
+            )
+        )
+        private val choyoungCashOnly = OwnerHoldingSummary("초영", 800_000L, 0L, 0L, 0L, null, 800_000L, emptyList())
+
+        private fun report(
+            owners: List<OwnerHoldingSummary> = listOf(jinwoo, choyoungCashOnly),
+            staleNotes: List<String> = emptyList()
+        ) = HoldingSummaryReport(
+            asOfText = "12/7(월)",
+            accountTotal = owners.sumOf { it.accountTotal },
+            investPrincipal = owners.sumOf { it.investPrincipal },
+            investEvaluation = owners.sumOf { it.investEvaluation },
+            investProfit = owners.sumOf { it.investProfit },
+            investProfitRatePercent = 3.26,
+            cash = owners.sumOf { it.cash },
+            owners = owners,
             staleNotes = staleNotes
         )
 
@@ -718,36 +723,90 @@ class TelegramNotificationServiceTest {
             service.notifyHoldingSummary(report())
 
             val text = capturedText()
-            assertTrue(text.contains("투자 현황"))
-            assertTrue(text.contains("12/7 기준"))
-            assertTrue(text.contains("전체 계좌 총액 15,000,000원"))
-            assertTrue(text.contains("투자 12,700,000원 (원금 12,400,000원, 손익 +300,000원 / +2.4%)"))
-            assertTrue(text.contains("예수금 2,300,000원"))
+            assertTrue(text.contains("📈 <b>투자 현황</b> · 12/7(월)"))
+            assertTrue(text.contains("<b>총 계좌 7,050,000원</b>"))
+            assertTrue(text.contains("투자 4,750,000원  🔴▲ +150,000 (+3.3%)"))
+            assertTrue(text.contains("예수금 2,300,000원 (33%)"))
         }
 
         @Test
-        fun notifyHoldingSummary_shouldShowPerStockProfitRateAndHoldingDays() {
+        fun notifyHoldingSummary_shouldShowOneLinePerStockWithRateAndProfit() {
             val service = newService()
 
             service.notifyHoldingSummary(report())
 
             val text = capturedText()
-            assertTrue(text.contains("삼성전자 +350,000원 / +13.5% · 418일"))
-            // 매수일이 없는 종목은 보유일을 생략하고, 손실은 - 부호로 표시
-            assertTrue(text.contains("엔비디아 -200,000원 / -10.0%"))
-            assertFalse(text.contains("엔비디아 -200,000원 / -10.0% ·"))
+            // 상승은 🔴, 하락은 🔵(한국 증권 앱 관례)
+            assertTrue(text.contains("🔴 삼성전자  +13.5%  +350,000원"))
+            assertTrue(text.contains("🔵 엔비디아  -10.0%  -200,000원"))
+            // 종목별 원금/평가금액은 보여주지 않음(1줄형)
+            assertFalse(text.contains("원금"))
+            assertFalse(text.contains("<blockquote>"))
         }
 
         @Test
-        fun notifyHoldingSummary_whenOwnerHasOnlyCash_shouldOmitInvestLine() {
+        fun notifyHoldingSummary_shouldKeepGivenOrderAndNotShowHoldingDays() {
             val service = newService()
 
             service.notifyHoldingSummary(report())
 
             val text = capturedText()
-            assertTrue(text.contains("초영</b> 총액 800,000원"))
-            // 진우는 투자 줄이 있고 초영은 종목이 없어 투자 줄이 없음 — "- 투자 ... (손익" 줄은 정확히 전체 1줄 + 진우 1줄
-            assertEquals(2, Regex("- 투자 ").findAll(text).count())
+            assertTrue(text.indexOf("삼성전자") < text.indexOf("엔비디아"))
+            assertFalse(text.contains("보유"))
+            assertFalse(text.contains("418일"))
+        }
+
+        @Test
+        fun notifyHoldingSummary_whenMultipleOwners_shouldShowEachOwnerTotals() {
+            val service = newService()
+
+            service.notifyHoldingSummary(report())
+
+            val text = capturedText()
+            assertTrue(text.contains("━━ 👤 <b>진우</b> ━━\n계좌 6,250,000원"))
+            assertTrue(text.contains("투자 4,750,000원  🔴▲ +150,000 (+3.3%)"))
+            assertTrue(text.contains("예수금 1,500,000원"))
+            // 예수금만 있는 대상자는 투자 줄/종목 목록 없이 계좌·예수금만
+            assertTrue(text.contains("━━ 👤 <b>초영</b> ━━\n계좌 800,000원\n예수금 800,000원"))
+            // "투자 숫자" 형태의 줄은 전체 1줄 + 진우 1줄 (초영은 종목이 없어 없음)
+            assertEquals(2, Regex("투자 [0-9]").findAll(text).count())
+        }
+
+        @Test
+        fun notifyHoldingSummary_whenSingleOwner_shouldOmitOwnerTotals() {
+            val service = newService()
+
+            service.notifyHoldingSummary(report(owners = listOf(jinwoo)))
+
+            val text = capturedText()
+            assertTrue(text.contains("━━ 👤 <b>진우</b> ━━\n\n🔴 삼성전자"))
+            // 맨 위 "총 계좌"와 별개로, 대상자 블록의 "계좌 ..." 줄은 없어야 함
+            assertFalse(text.contains("\n계좌 "))
+        }
+
+        @Test
+        fun notifyHoldingSummary_whenNoStocks_shouldOmitInvestLines() {
+            val service = newService()
+
+            service.notifyHoldingSummary(report(owners = listOf(choyoungCashOnly)))
+
+            val text = capturedText()
+            assertTrue(text.contains("<b>총 계좌 800,000원</b>"))
+            assertFalse(text.contains("손익"))
+            assertFalse(text.contains("👤"))
+            assertTrue(text.contains("예수금 800,000원 (100%)"))
+        }
+
+        @Test
+        fun notifyHoldingSummary_whenPrincipalIsZero_shouldOmitRate() {
+            val service = newService()
+            val owner = jinwoo.copy(
+                lines = listOf(HoldingLineSummary("무상주", 0L, 50_000L, 50_000L, null))
+            )
+
+            service.notifyHoldingSummary(report(owners = listOf(owner)))
+
+            assertTrue(capturedText().contains("🔴 무상주  +50,000원"))
         }
 
         @Test
