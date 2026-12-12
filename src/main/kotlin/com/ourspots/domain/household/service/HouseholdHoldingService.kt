@@ -1,5 +1,7 @@
 package com.ourspots.domain.household.service
 
+import com.ourspots.api.dto.HoldingPriceRefreshResponse
+import com.ourspots.api.dto.HoldingQuoteResponse
 import com.ourspots.api.dto.HouseholdBudgetMetaResponse
 import com.ourspots.api.dto.HouseholdHoldingHistoryResponse
 import com.ourspots.api.dto.HouseholdHoldingRequest
@@ -8,18 +10,23 @@ import com.ourspots.common.notification.HoldingLineSummary
 import com.ourspots.common.notification.HoldingSummaryReport
 import com.ourspots.common.notification.OwnerHoldingSummary
 import com.ourspots.common.notification.TelegramNotificationService
+import com.ourspots.common.exception.ServiceUnavailableException
 import com.ourspots.common.util.findByIdOrThrow
 import com.ourspots.common.util.restoreSoftDeleted
 import com.ourspots.domain.household.entity.HouseholdHistoryAction
 import com.ourspots.domain.household.entity.HouseholdHolding
 import com.ourspots.domain.household.entity.HouseholdHoldingHistory
 import com.ourspots.domain.household.entity.HouseholdHoldingKind
+import com.ourspots.domain.household.entity.HouseholdHoldingMarket
 import com.ourspots.domain.household.entity.HouseholdPayer
 import com.ourspots.domain.household.repository.HouseholdHoldingHistoryRepository
 import com.ourspots.domain.household.repository.HouseholdHoldingRepository
+import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -31,12 +38,16 @@ import java.util.Locale
 class HouseholdHoldingService(
     private val holdingRepository: HouseholdHoldingRepository,
     private val historyRepository: HouseholdHoldingHistoryRepository,
-    private val telegramNotificationService: TelegramNotificationService
+    private val telegramNotificationService: TelegramNotificationService,
+    private val marketPriceService: MarketPriceService
 ) {
+    private val logger = LoggerFactory.getLogger(javaClass)
 
     companion object {
-        // 이 일수 넘게 저장(확인)되지 않은 종목은 "시세가 오래됨"으로 표시
+        // 마지막 저장/시세 갱신 후 이 일수 이상 지난 종목은 "시세가 오래됨"으로 표시
         const val STALE_DAYS = 7L
+        // 텔레그램 전송 직전 자동 갱신은 마지막 갱신 후 이 시간 이상 지난 종목만 시도(화면의 "시세 갱신" 버튼과 같은 기준)
+        const val AUTO_REFRESH_HOURS = 24L
         const val CASH_NAME = "예수금"
         private val MONTH_DAY = DateTimeFormatter.ofPattern("M/d")
     }
@@ -59,7 +70,11 @@ class HouseholdHoldingService(
             evaluation = request.evaluation,
             purchaseDate = purchaseDateOf(request),
             priceUpdatedAt = LocalDateTime.now(),
-            memo = request.memo
+            memo = request.memo,
+            market = trackedOf(request)?.market,
+            symbol = trackedOf(request)?.symbol,
+            quantity = trackedOf(request)?.quantity,
+            avgPrice = avgPriceOf(request)
         )
         val saved = holdingRepository.save(entity)
         historyRepository.save(HouseholdHoldingHistory.from(saved, HouseholdHistoryAction.CREATE))
@@ -78,6 +93,10 @@ class HouseholdHoldingService(
         entity.evaluation = request.evaluation
         entity.purchaseDate = purchaseDateOf(request)
         entity.memo = request.memo
+        entity.market = trackedOf(request)?.market
+        entity.symbol = trackedOf(request)?.symbol
+        entity.quantity = trackedOf(request)?.quantity
+        entity.avgPrice = avgPriceOf(request)
         // 값이 그대로여도 저장했다는 것 자체가 "시세를 다시 확인했다"는 뜻이라 항상 갱신
         entity.priceUpdatedAt = LocalDateTime.now()
 
@@ -107,8 +126,67 @@ class HouseholdHoldingService(
     // 붙잡게 되므로 트랜잭션 없이 실행 — 조회는 리포지토리 자체의 짧은 트랜잭션으로 충분함
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     fun sendSummary(today: LocalDate = LocalDate.now()) {
+        refreshStalePrices()
         val holdings = holdingRepository.findAllForDashboard(false)
         telegramNotificationService.notifyHoldingSummary(buildReport(holdings, today))
+    }
+
+    // 전송 직전에 마지막 갱신 후 24시간 이상 지난 자동 갱신 종목만 시세 갱신을 시도 — 실패해도(외부 API 막힘 등)
+    // 그 종목은 저장된 값으로 두고 요약 전송은 그대로 진행함
+    private fun refreshStalePrices() {
+        val cutoff = LocalDateTime.now().minusHours(AUTO_REFRESH_HOURS)
+        holdingRepository.findAllForDashboard(false)
+            .filter {
+                it.kind == HouseholdHoldingKind.STOCK && it.market != null && !it.symbol.isNullOrBlank() &&
+                    it.quantity != null && !it.priceUpdatedAt.isAfter(cutoff)
+            }
+            .forEach {
+                try {
+                    refreshPrice(it.id)
+                } catch (e: Exception) {
+                    logger.warn("텔레그램 전송 전 시세 갱신 실패 [{}] — 저장된 값으로 전송: {}", it.name, e.message)
+                }
+            }
+    }
+
+    // 폼의 "시세 확인" — 저장 전에 시장/코드가 맞는지, 현재가가 얼마인지 보여주기 위한 조회(외부 HTTP라 트랜잭션 없이)
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    fun quote(market: HouseholdHoldingMarket, symbol: String): HoldingQuoteResponse =
+        try {
+            marketPriceService.quote(market, symbol).let { HoldingQuoteResponse(it.priceKrw, it.fxRate) }
+        } catch (e: MarketPriceException) {
+            throw ServiceUnavailableException(e.message ?: "시세를 가져오지 못했습니다.")
+        }
+
+    // 종목 하나의 평가금액을 수량 × 현재가(원화)로 갱신. 화면의 "시세 갱신"이 대상 종목마다 이 API를 순서대로 호출해서
+    // 진행률(3/9)을 보여주고, 24시간이 안 지난 종목을 건너뛰는 판단도 화면이 함(서버는 요청받은 종목을 그대로 갱신).
+    // 외부 HTTP 호출이 DB 트랜잭션 안에 있으면 커넥션을 붙잡으므로 트랜잭션 없이 실행하고 저장은 리포지토리 호출마다 각자 처리.
+    // 시세를 못 가져오면 503으로 응답하고 이전 값/갱신일은 그대로 둠(다음에 누르면 자동으로 다시 대상이 됨).
+    // 이력은 평가금액이 실제로 바뀐 경우에만 남김(갱신할 때마다 같은 값이 쌓이지 않게)
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    fun refreshPrice(id: Long): HoldingPriceRefreshResponse {
+        val holding = holdingRepository.findByIdOrThrow(id, "Household holding")
+        val market = holding.market
+        val symbol = holding.symbol
+        val quantity = holding.quantity
+        if (holding.kind != HouseholdHoldingKind.STOCK || market == null || symbol.isNullOrBlank() || quantity == null) {
+            throw ServiceUnavailableException("시세 자동 갱신이 설정되지 않은 종목입니다.")
+        }
+
+        val quote = try {
+            marketPriceService.quote(market, symbol)
+        } catch (e: MarketPriceException) {
+            logger.warn("시세 조회 실패 [{} {}]: {}", market, symbol, e.message)
+            throw ServiceUnavailableException(e.message ?: "시세를 가져오지 못했습니다.")
+        }
+
+        val newEvaluation = quantity.multiply(quote.priceKrw).setScale(0, RoundingMode.HALF_UP).toLong()
+        val changed = newEvaluation != holding.evaluation
+        holding.evaluation = newEvaluation
+        holding.priceUpdatedAt = LocalDateTime.now()
+        val saved = holdingRepository.save(holding)
+        if (changed) historyRepository.save(HouseholdHoldingHistory.from(saved, HouseholdHistoryAction.UPDATE))
+        return HoldingPriceRefreshResponse(evaluation = newEvaluation, changed = changed, fxRate = quote.fxRate)
     }
 
     // 알림 내용 조립 — 손익/수익률은 종목(STOCK)만 계산하고 예수금(CASH)은 별도 합계로만 보여줌
@@ -152,7 +230,7 @@ class HouseholdHoldingService(
         val totalCash = cash.sumOf { it.evaluation }
 
         val staleNotes = holdings
-            .filter { it.priceUpdatedAt.toLocalDate().isBefore(today.minusDays(STALE_DAYS)) }
+            .filter { !it.priceUpdatedAt.toLocalDate().isAfter(today.minusDays(STALE_DAYS)) }
             .sortedBy { it.priceUpdatedAt }
             .map { "${it.name}(${it.priceUpdatedAt.toLocalDate().format(MONTH_DAY)})" }
 
@@ -188,4 +266,20 @@ class HouseholdHoldingService(
 
     private fun purchaseDateOf(request: HouseholdHoldingRequest): LocalDate? =
         if (request.kind == HouseholdHoldingKind.CASH) null else request.purchaseDate
+
+    // 시세 추적 정보 — CASH이거나 시장/코드/수량 중 하나라도 없으면 null(수동 종목). 요청 검증이 "전부 있거나 전부 없음"을 보장하지만
+    // 서버에서도 한 번 더 정리해서 불완전한 값이 저장되지 않게 함
+    private data class Tracked(val market: HouseholdHoldingMarket, val symbol: String, val quantity: BigDecimal)
+
+    private fun trackedOf(request: HouseholdHoldingRequest): Tracked? {
+        if (request.kind == HouseholdHoldingKind.CASH) return null
+        val market = request.market ?: return null
+        val symbol = request.symbol?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: return null
+        val quantity = request.quantity ?: return null
+        return Tracked(market, symbol, quantity)
+    }
+
+    // 평균 매입단가는 수량이 있는 종목에서만 의미가 있음
+    private fun avgPriceOf(request: HouseholdHoldingRequest): BigDecimal? =
+        if (trackedOf(request) == null) null else request.avgPrice
 }

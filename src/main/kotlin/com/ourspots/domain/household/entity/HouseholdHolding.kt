@@ -1,5 +1,6 @@
 package com.ourspots.domain.household.entity
 
+import com.ourspots.common.crypto.EncryptedBigDecimalConverter
 import com.ourspots.common.crypto.EncryptedLongConverter
 import com.ourspots.common.util.SoftDeletable
 import jakarta.persistence.Column
@@ -14,12 +15,13 @@ import jakarta.persistence.PreUpdate
 import jakarta.persistence.Table
 import org.hibernate.annotations.SQLDelete
 import org.hibernate.annotations.SQLRestriction
+import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.LocalDateTime
 
 // 투자 현황 — 부부가 각자 운영하는 증권 계좌의 종목(STOCK)과 현금 대기자금(CASH, 예수금)을 한 테이블로 관리.
-// 현재가를 자동으로 가져오지 않고 사용자가 증권사 앱에서 보고 평가금액을 직접 입력하는 방식(나중에 시세 API를
-// 붙이더라도 이 구조 그대로 evaluation만 자동 갱신하면 됨). 손익/수익률/보유일은 저장하지 않고 화면에서 매번 계산
+// 평가금액(evaluation)은 직접 입력하거나, market/symbol/quantity가 있으면 시세 갱신 때 수량 × 현재가(원화)로 자동 계산.
+// 손익/수익률/보유일은 저장하지 않고 화면에서 매번 계산
 @Entity
 @Table(name = "household_holdings")
 @SQLDelete(sql = "UPDATE household_holdings SET deleted_at = NOW() WHERE id = ?")
@@ -44,6 +46,25 @@ class HouseholdHolding(
 
     @Column(length = 100)
     var broker: String? = null,
+
+    // 시세 자동 갱신용(선택) — 셋 다 있어야 갱신 대상. market+symbol로 시세를 찾고 평가금액 = quantity × 현재가(원화).
+    // 비어 있으면 평가금액을 계속 직접 입력하는 수동 종목. CASH는 항상 null
+    @Enumerated(EnumType.STRING)
+    @Column(length = 20)
+    var market: HouseholdHoldingMarket? = null,
+
+    @Column(length = 30)
+    var symbol: String? = null,
+
+    // 보유 수량(소수점 가능 — 소수점 매수/코인) · 평균 매입단가(원화). 유출되면 공개 시세로 자산이 계산되므로 금액처럼 암호화.
+    // 투자원금 = 수량 × 평균 매입단가가 기본이지만 수수료/환율을 반영해 직접 고친 값이 principal에 저장됨
+    @Convert(converter = EncryptedBigDecimalConverter::class)
+    @Column(columnDefinition = "TEXT")
+    var quantity: BigDecimal? = null,
+
+    @Convert(converter = EncryptedBigDecimalConverter::class)
+    @Column(columnDefinition = "TEXT")
+    var avgPrice: BigDecimal? = null,
 
     // 투자원금(매입금액) — CASH는 null. 금액 컬럼은 가계 현황과 동일하게 AES-256-GCM 암호화
     @Convert(converter = EncryptedLongConverter::class)

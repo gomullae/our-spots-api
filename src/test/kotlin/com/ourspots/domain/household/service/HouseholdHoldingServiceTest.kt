@@ -1,10 +1,12 @@
 package com.ourspots.domain.household.service
 
 import com.ourspots.api.dto.HouseholdHoldingRequest
+import com.ourspots.common.exception.ServiceUnavailableException
 import com.ourspots.common.notification.TelegramNotificationService
 import com.ourspots.domain.household.entity.HouseholdHolding
 import com.ourspots.domain.household.entity.HouseholdHoldingHistory
 import com.ourspots.domain.household.entity.HouseholdHoldingKind
+import com.ourspots.domain.household.entity.HouseholdHoldingMarket
 import com.ourspots.domain.household.entity.HouseholdPayer
 import com.ourspots.domain.household.repository.HouseholdHoldingHistoryRepository
 import com.ourspots.domain.household.repository.HouseholdHoldingRepository
@@ -19,10 +21,12 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
+import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.Optional
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -36,6 +40,9 @@ class HouseholdHoldingServiceTest {
 
     @MockK(relaxed = true)
     private lateinit var telegramNotificationService: TelegramNotificationService
+
+    @MockK
+    private lateinit var marketPriceService: MarketPriceService
 
     @InjectMockKs
     private lateinit var service: HouseholdHoldingService
@@ -58,10 +65,14 @@ class HouseholdHoldingServiceTest {
         principal: Long,
         evaluation: Long,
         purchaseDate: LocalDate? = null,
-        priceUpdatedAt: LocalDateTime = today.atTime(10, 0)
+        priceUpdatedAt: LocalDateTime = today.atTime(10, 0),
+        market: HouseholdHoldingMarket? = null,
+        symbol: String? = null,
+        quantity: BigDecimal? = null
     ) = HouseholdHolding(
         id = id, kind = HouseholdHoldingKind.STOCK, owner = owner, name = name, broker = "토스증권",
-        principal = principal, evaluation = evaluation, purchaseDate = purchaseDate, priceUpdatedAt = priceUpdatedAt
+        principal = principal, evaluation = evaluation, purchaseDate = purchaseDate, priceUpdatedAt = priceUpdatedAt,
+        market = market, symbol = symbol, quantity = quantity
     )
 
     private fun cash(id: Long = 100, owner: HouseholdPayer = HouseholdPayer.JINWOO, evaluation: Long) = HouseholdHolding(
@@ -106,6 +117,41 @@ class HouseholdHoldingServiceTest {
             assertEquals(1_800_000L, saved.captured.principal)
             assertEquals(LocalDate.of(2026, 1, 12), saved.captured.purchaseDate)
             verify(exactly = 1) { historyRepository.save(any<HouseholdHoldingHistory>()) }
+        }
+
+        @Test
+        fun create_whenPriceTracking_shouldNormalizeSymbolAndKeepQuantityAndAvgPrice() {
+            val request = HouseholdHoldingRequest(
+                kind = HouseholdHoldingKind.STOCK, owner = HouseholdPayer.JINWOO, name = "쿠팡", broker = "토스증권",
+                principal = 976_568L, evaluation = 954_976L,
+                market = HouseholdHoldingMarket.US, symbol = " cpng ", quantity = BigDecimal("0.35"), avgPrice = BigDecimal("2790194")
+            )
+            val saved = slot<HouseholdHolding>()
+            every { holdingRepository.save(capture(saved)) } answers { firstArg() }
+
+            service.create(request)
+
+            assertEquals(HouseholdHoldingMarket.US, saved.captured.market)
+            assertEquals("CPNG", saved.captured.symbol)
+            assertEquals(BigDecimal("0.35"), saved.captured.quantity)
+            assertEquals(BigDecimal("2790194"), saved.captured.avgPrice)
+        }
+
+        @Test
+        fun create_whenCash_shouldIgnorePriceTrackingFields() {
+            val request = HouseholdHoldingRequest(
+                kind = HouseholdHoldingKind.CASH, owner = HouseholdPayer.JINWOO, broker = "토스증권", evaluation = 1_000L,
+                market = HouseholdHoldingMarket.KOSPI, symbol = "005930", quantity = BigDecimal.ONE, avgPrice = BigDecimal.TEN
+            )
+            val saved = slot<HouseholdHolding>()
+            every { holdingRepository.save(capture(saved)) } answers { firstArg() }
+
+            service.create(request)
+
+            assertNull(saved.captured.market)
+            assertNull(saved.captured.symbol)
+            assertNull(saved.captured.quantity)
+            assertNull(saved.captured.avgPrice)
         }
     }
 
@@ -196,15 +242,17 @@ class HouseholdHoldingServiceTest {
         }
 
         @Test
-        fun buildReport_shouldFlagHoldingsNotUpdatedForMoreThanSevenDays() {
+        fun buildReport_shouldFlagHoldingsNotUpdatedForSevenDaysOrMore() {
             val holdings = listOf(
                 stock(id = 1, name = "카카오", principal = 100L, evaluation = 90L, priceUpdatedAt = LocalDateTime.of(2026, 11, 28, 9, 0)),
-                stock(id = 2, name = "삼성전자", principal = 100L, evaluation = 110L, priceUpdatedAt = LocalDateTime.of(2026, 12, 6, 9, 0))
+                // today=12/7 기준 — 7일 전(11/30)은 경계라 포함, 6일 전(12/1)은 제외
+                stock(id = 2, name = "삼성전자", principal = 100L, evaluation = 110L, priceUpdatedAt = LocalDateTime.of(2026, 11, 30, 9, 0)),
+                stock(id = 3, name = "SK하이닉스", principal = 100L, evaluation = 110L, priceUpdatedAt = LocalDateTime.of(2026, 12, 1, 9, 0))
             )
 
             val report = service.buildReport(holdings, today)
 
-            assertEquals(listOf("카카오(11/28)"), report.staleNotes)
+            assertEquals(listOf("카카오(11/28)", "삼성전자(11/30)"), report.staleNotes)
         }
 
         @Test
@@ -217,8 +265,133 @@ class HouseholdHoldingServiceTest {
     }
 
     @Nested
+    @DisplayName("refreshPrice")
+    inner class RefreshPrice {
+
+        private fun tracked(id: Long, name: String, market: HouseholdHoldingMarket, symbol: String, quantity: String, evaluation: Long) =
+            stock(id = id, name = name, principal = 1_000_000L, evaluation = evaluation, market = market, symbol = symbol, quantity = BigDecimal(quantity))
+
+        @Test
+        fun refreshPrice_shouldSetEvaluationToQuantityTimesPriceAndRecordHistoryWhenChanged() {
+            val samsung = tracked(1, "삼성전자", HouseholdHoldingMarket.KOSPI, "005930", "10", 700_000L)
+            every { holdingRepository.findById(1L) } returns Optional.of(samsung)
+            every { marketPriceService.quote(HouseholdHoldingMarket.KOSPI, "005930") } returns MarketQuote(BigDecimal("71200"), null)
+
+            val result = service.refreshPrice(1L)
+
+            assertEquals(712_000L, samsung.evaluation)
+            assertEquals(712_000L, result.evaluation)
+            assertTrue(result.changed)
+            verify(exactly = 1) { historyRepository.save(any<HouseholdHoldingHistory>()) }
+        }
+
+        @Test
+        fun refreshPrice_whenEvaluationUnchanged_shouldRefreshTimestampButSkipHistory() {
+            val old = LocalDateTime.of(2026, 1, 1, 0, 0)
+            val samsung = tracked(1, "삼성전자", HouseholdHoldingMarket.KOSPI, "005930", "10", 712_000L).also { it.priceUpdatedAt = old }
+            every { holdingRepository.findById(1L) } returns Optional.of(samsung)
+            every { marketPriceService.quote(any(), any()) } returns MarketQuote(BigDecimal("71200"), null)
+
+            val result = service.refreshPrice(1L)
+
+            assertTrue(samsung.priceUpdatedAt.isAfter(old))
+            assertEquals(false, result.changed)
+            verify(exactly = 0) { historyRepository.save(any<HouseholdHoldingHistory>()) }
+        }
+
+        @Test
+        fun refreshPrice_whenQuoteFails_shouldKeepPreviousValueAndThrowServiceUnavailable() {
+            val old = LocalDateTime.of(2026, 1, 1, 0, 0)
+            val kakao = tracked(1, "카카오", HouseholdHoldingMarket.KOSPI, "035720", "5", 300_000L).also { it.priceUpdatedAt = old }
+            every { holdingRepository.findById(1L) } returns Optional.of(kakao)
+            every { marketPriceService.quote(any(), any()) } throws MarketPriceException("시세 없음")
+
+            assertFailsWith<ServiceUnavailableException> { service.refreshPrice(1L) }
+
+            assertEquals(300_000L, kakao.evaluation)
+            assertEquals(old, kakao.priceUpdatedAt)
+            verify(exactly = 0) { holdingRepository.save(any<HouseholdHolding>()) }
+        }
+
+        @Test
+        fun refreshPrice_whenNotTracked_shouldThrowWithoutCallingApi() {
+            every { holdingRepository.findById(1L) } returns Optional.of(stock(id = 1, name = "수동 종목", principal = 100L, evaluation = 110L))
+
+            assertFailsWith<ServiceUnavailableException> { service.refreshPrice(1L) }
+
+            verify(exactly = 0) { marketPriceService.quote(any(), any()) }
+        }
+
+        @Test
+        fun refreshPrice_whenUsStock_shouldReturnFxRate() {
+            val coupang = tracked(1, "쿠팡", HouseholdHoldingMarket.US, "CPNG", "2", 0L)
+            every { holdingRepository.findById(1L) } returns Optional.of(coupang)
+            every { marketPriceService.quote(HouseholdHoldingMarket.US, "CPNG") } returns MarketQuote(BigDecimal("40000"), BigDecimal("1380"))
+
+            val result = service.refreshPrice(1L)
+
+            assertEquals(80_000L, coupang.evaluation)
+            assertEquals(BigDecimal("1380"), result.fxRate)
+        }
+    }
+
+    @Nested
+    @DisplayName("quote")
+    inner class Quote {
+
+        @Test
+        fun quote_whenPriceUnavailable_shouldThrowServiceUnavailable() {
+            every { marketPriceService.quote(any(), any()) } throws MarketPriceException("시세를 가져오지 못했습니다.")
+
+            assertFailsWith<ServiceUnavailableException> { service.quote(HouseholdHoldingMarket.KOSPI, "005930") }
+        }
+
+        @Test
+        fun quote_shouldReturnKrwPriceAndFxRate() {
+            every { marketPriceService.quote(HouseholdHoldingMarket.US, "CPNG") } returns MarketQuote(BigDecimal("55200"), BigDecimal("1380"))
+
+            val result = service.quote(HouseholdHoldingMarket.US, "CPNG")
+
+            assertEquals(BigDecimal("55200"), result.priceKrw)
+            assertEquals(BigDecimal("1380"), result.fxRate)
+        }
+    }
+
+    @Nested
     @DisplayName("sendSummary")
     inner class SendSummary {
+
+        @Test
+        fun sendSummary_shouldRefreshOnlyHoldingsOlderThanOneDayBeforeSending() {
+            val old = stock(id = 1, name = "삼성전자", principal = 100L, evaluation = 110L, priceUpdatedAt = LocalDateTime.now().minusHours(25),
+                market = HouseholdHoldingMarket.KOSPI, symbol = "005930", quantity = BigDecimal.ONE)
+            val fresh = stock(id = 2, name = "SK하이닉스", principal = 100L, evaluation = 110L, priceUpdatedAt = LocalDateTime.now().minusHours(1),
+                market = HouseholdHoldingMarket.KOSPI, symbol = "000660", quantity = BigDecimal.ONE)
+            val manual = stock(id = 3, name = "수동 종목", principal = 100L, evaluation = 110L, priceUpdatedAt = LocalDateTime.now().minusDays(30))
+            every { holdingRepository.findAllForDashboard(false) } returns listOf(old, fresh, manual)
+            every { holdingRepository.findById(1L) } returns Optional.of(old)
+            every { marketPriceService.quote(any(), any()) } returns MarketQuote(BigDecimal("71200"), null)
+
+            service.sendSummary(today)
+
+            verify(exactly = 1) { marketPriceService.quote(HouseholdHoldingMarket.KOSPI, "005930") }
+            verify(exactly = 0) { marketPriceService.quote(HouseholdHoldingMarket.KOSPI, "000660") }
+            verify(exactly = 1) { telegramNotificationService.notifyHoldingSummary(any()) }
+        }
+
+        @Test
+        fun sendSummary_whenRefreshFails_shouldStillSendWithStoredValues() {
+            val old = stock(id = 1, name = "삼성전자", principal = 100L, evaluation = 110L, priceUpdatedAt = LocalDateTime.now().minusHours(25),
+                market = HouseholdHoldingMarket.KOSPI, symbol = "005930", quantity = BigDecimal.ONE)
+            every { holdingRepository.findAllForDashboard(false) } returns listOf(old)
+            every { holdingRepository.findById(1L) } returns Optional.of(old)
+            every { marketPriceService.quote(any(), any()) } throws MarketPriceException("막힘")
+
+            service.sendSummary(today)
+
+            assertEquals(110L, old.evaluation)
+            verify(exactly = 1) { telegramNotificationService.notifyHoldingSummary(any()) }
+        }
 
         @Test
         fun sendSummary_shouldSendReportToTelegram() {

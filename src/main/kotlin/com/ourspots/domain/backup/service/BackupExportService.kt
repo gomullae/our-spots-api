@@ -199,7 +199,7 @@ class BackupExportService(
             BackupTable.HOUSEHOLD_HOLDINGS -> TableData(
                 listOf(
                     "id", "kind", "owner", "name", "broker", "principal", "evaluation", "purchaseDate",
-                    "priceUpdatedAt", "memo", "createdAt", "updatedAt", "deletedAt"
+                    "priceUpdatedAt", "memo", "market", "symbol", "quantity", "avgPrice", "createdAt", "updatedAt", "deletedAt"
                 ),
                 since(period, { householdHoldingRepository.findAllForDashboard(true) }) { householdHoldingRepository.findAllIncludingDeletedSince(cutoff) }
                     .sortedByDescending { it.createdAt }
@@ -208,7 +208,11 @@ class BackupExportService(
                             it.id, it.kind.name, it.owner.name, it.name, it.broker,
                             it.principal?.let { value -> encryptedLongConverter.convertToDatabaseColumn(value) },
                             encryptedLongConverter.convertToDatabaseColumn(it.evaluation), it.purchaseDate?.toString(),
-                            it.priceUpdatedAt.toString(), it.memo, it.createdAt.toString(), it.updatedAt.toString(), it.deletedAt?.toString()
+                            it.priceUpdatedAt.toString(), it.memo, it.market?.name, it.symbol,
+                            // 수량/평균 매입단가도 암호화 컬럼이라 평문으로 내보내지 않고 재암호화
+                            it.quantity?.let { value -> encryptedLongConverter.encrypt(value.toPlainString()) },
+                            it.avgPrice?.let { value -> encryptedLongConverter.encrypt(value.toPlainString()) },
+                            it.createdAt.toString(), it.updatedAt.toString(), it.deletedAt?.toString()
                         )
                     }
             )

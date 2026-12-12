@@ -1,5 +1,7 @@
 package com.ourspots.domain.household.controller
 
+import com.ourspots.api.dto.HoldingPriceRefreshResponse
+import com.ourspots.api.dto.HoldingQuoteResponse
 import com.ourspots.api.dto.HouseholdBudgetItemRequest
 import com.ourspots.api.dto.HouseholdBudgetItemResponse
 import com.ourspots.api.dto.HouseholdBudgetMetaResponse
@@ -11,6 +13,7 @@ import com.ourspots.api.dto.HouseholdHistoryResponse
 import com.ourspots.api.dto.HouseholdIncomeRequest
 import com.ourspots.api.dto.HouseholdIncomeResponse
 import com.ourspots.common.response.ApiResponse
+import com.ourspots.domain.household.entity.HouseholdHoldingMarket
 import com.ourspots.domain.household.service.HouseholdBudgetService
 import com.ourspots.domain.household.service.HouseholdHoldingService
 import jakarta.validation.Valid
@@ -127,6 +130,16 @@ class HouseholdBudgetController(
     @GetMapping("/holdings/{id}/history")
     fun getHoldingHistory(@PathVariable id: Long): ApiResponse<List<HouseholdHoldingHistoryResponse>> =
         ApiResponse.success(householdHoldingService.getHistory(id))
+
+    // 폼에서 저장 전에 시장/코드가 맞는지 확인하는 용도 — 원화 환산 현재가 반환
+    @GetMapping("/holdings/quote")
+    fun quoteHolding(@RequestParam market: HouseholdHoldingMarket, @RequestParam symbol: String): ApiResponse<HoldingQuoteResponse> =
+        ApiResponse.success(householdHoldingService.quote(market, symbol))
+
+    // 종목 하나의 평가금액을 수량 × 현재가로 갱신 — 화면이 대상 종목마다 순서대로 호출(진행률 표시용)
+    @PostMapping("/holdings/{id}/refresh-price")
+    fun refreshHoldingPrice(@PathVariable id: Long): ApiResponse<HoldingPriceRefreshResponse> =
+        ApiResponse.success(householdHoldingService.refreshPrice(id))
 
     // 투자 현황 요약을 텔레그램(가계부 그룹)으로 전송 — 가계부 주간 정산처럼 관리자가 직접 눌렀을 때만 발송
     @PostMapping("/holdings/send-summary")

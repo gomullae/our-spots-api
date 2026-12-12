@@ -26,6 +26,7 @@ class EncryptedLongConverter(
         private const val ALGORITHM = "AES/GCM/NoPadding"
         private const val GCM_IV_LENGTH_BYTES = 12
         private const val GCM_TAG_LENGTH_BITS = 128
+        private const val DECRYPT_FAILED_MESSAGE = "가계 현황 금액 복호화에 실패했습니다."
     }
 
     private val secureRandom = SecureRandom()
@@ -47,32 +48,43 @@ class EncryptedLongConverter(
         return SecretKeySpec(keyBytes, "AES")
     }
 
-    override fun convertToDatabaseColumn(attribute: Long?): String? {
-        if (attribute == null) return null
+    override fun convertToDatabaseColumn(attribute: Long?): String? = attribute?.let { encrypt(it.toString()) }
+
+    override fun convertToEntityAttribute(dbData: String?): Long? {
+        if (dbData.isNullOrBlank()) return null
+        try {
+            return decrypt(dbData).toLong()
+        } catch (e: Exception) {
+            // 원본 예외를 cause로 그대로 물려주지 않음 — 예: 손상된 암호문이 우연히 복호화되다 숫자 변환에
+            // 실패하면 NumberFormatException 메시지에 그 조각(잠재적으로 평문 일부)이 그대로 실릴 수 있고,
+            // 이 예외는 GlobalExceptionHandler가 error_logs 테이블(관리자 백업 다운로드 대상)과 서버 로그에
+            // 그대로 남기므로 고정 메시지만 던져서 원천 차단
+            throw IllegalStateException(DECRYPT_FAILED_MESSAGE)
+        }
+    }
+
+    // 숫자 외 값(수량 같은 소수)도 같은 키/방식으로 암호화할 수 있게 문자열 단위 API를 공개 —
+    // EncryptedBigDecimalConverter와 백업 내보내기가 사용
+    fun encrypt(plain: String): String {
         // GCM은 매 암호화마다 새 IV(nonce)가 필수 — 같은 IV를 재사용하면 보안이 깨짐. IV 자체는 비밀이 아니라서
         // 암호문 앞에 그냥 붙여서 하나의 base64 문자열로 저장(복호화 시 앞 12바이트를 다시 잘라냄)
         val iv = ByteArray(GCM_IV_LENGTH_BYTES).also { secureRandom.nextBytes(it) }
         val cipher = Cipher.getInstance(ALGORITHM)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
-        val ciphertext = cipher.doFinal(attribute.toString().toByteArray(Charsets.UTF_8))
+        val ciphertext = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         return Base64.getEncoder().encodeToString(iv + ciphertext)
     }
 
-    override fun convertToEntityAttribute(dbData: String?): Long? {
-        if (dbData.isNullOrBlank()) return null
+    fun decrypt(dbData: String): String {
         try {
             val combined = Base64.getDecoder().decode(dbData)
             val iv = combined.copyOfRange(0, GCM_IV_LENGTH_BYTES)
             val ciphertext = combined.copyOfRange(GCM_IV_LENGTH_BYTES, combined.size)
             val cipher = Cipher.getInstance(ALGORITHM)
             cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
-            return String(cipher.doFinal(ciphertext), Charsets.UTF_8).toLong()
+            return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
         } catch (e: Exception) {
-            // 원본 예외를 cause로 그대로 물려주지 않음 — 예: 손상된 암호문이 우연히 복호화되다 숫자 변환에
-            // 실패하면 NumberFormatException 메시지에 그 조각(잠재적으로 평문 일부)이 그대로 실릴 수 있고,
-            // 이 예외는 GlobalExceptionHandler가 error_logs 테이블(관리자 백업 다운로드 대상)과 서버 로그에
-            // 그대로 남기므로 고정 메시지만 던져서 원천 차단
-            throw IllegalStateException("가계 현황 금액 복호화에 실패했습니다.")
+            throw IllegalStateException(DECRYPT_FAILED_MESSAGE)
         }
     }
 }

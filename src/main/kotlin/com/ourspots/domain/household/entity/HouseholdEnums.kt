@@ -41,3 +41,7 @@ enum class HouseholdAutoDebitSource {
 // household_holdings(투자 현황) 행 종류 — STOCK: 개별 종목(투자원금/평가금액으로 손익·수익률 계산),
 // CASH: 증권 계좌에 현금으로 대기 중인 예수금(투자한 돈이 아니라서 원금/매수일 개념이 없고 손익 계산에서 제외)
 enum class HouseholdHoldingKind { STOCK, CASH }
+
+// 종목 시세 조회 시장 — 이 값과 symbol(종목 코드)로 시세 출처/티커를 결정(MarketPriceService).
+// KOSPI/KOSDAQ: 국내 주식·ETF(6자리 코드), US: 미국 주식(달러 → 원화 환산), CRYPTO: 거래소 현물 코인(BTC/ETH/XRP 등)
+enum class HouseholdHoldingMarket { KOSPI, KOSDAQ, US, CRYPTO }
