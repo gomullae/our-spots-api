@@ -22,7 +22,7 @@ class MarketPriceException(message: String) : RuntimeException(message)
 data class MarketQuote(val priceKrw: BigDecimal, val fxRate: BigDecimal?)
 
 // 투자 현황 종목의 현재가(원화)를 외부 시세 API에서 가져옴 — 지연 시세여도 상관없는 용도라 키가 필요 없는 공개 엔드포인트만 사용.
-// 한 곳이 막혀도 되도록 시장별로 출처를 이중화: 국내 = Yahoo → 네이버 금융 / 코인 = 업비트 → Yahoo / 미국 = Yahoo(+환율은 Yahoo → Frankfurter)
+// 한 곳이 막혀도 되도록 시장별로 출처를 이중화: 국내 = 네이버 금융 → Yahoo / 코인 = 업비트 → Yahoo / 미국 = Yahoo(+환율은 Yahoo → Frankfurter)
 // Yahoo/네이버는 비공식 엔드포인트라 언제든 막히거나 바뀔 수 있음 — 실패하면 호출부가 그 종목만 이전 값을 유지함
 @Service
 class MarketPriceService(
@@ -53,10 +53,10 @@ class MarketPriceService(
 
         return when (market) {
             HouseholdHoldingMarket.KOSPI -> MarketQuote(
-                firstSuccess("$code 시세", { yahooKrwPrice("$code.KS") }, { naverPrice(code) }), null
+                firstSuccess("$code 시세", { naverPrice(code) }, { yahooKrwPrice("$code.KS") }), null
             )
             HouseholdHoldingMarket.KOSDAQ -> MarketQuote(
-                firstSuccess("$code 시세", { yahooKrwPrice("$code.KQ") }, { naverPrice(code) }), null
+                firstSuccess("$code 시세", { naverPrice(code) }, { yahooKrwPrice("$code.KQ") }), null
             )
             HouseholdHoldingMarket.CRYPTO -> MarketQuote(
                 firstSuccess("$code 시세", { upbitPrice(code) }, { yahooKrwPrice("$code-KRW") }), null
@@ -124,7 +124,8 @@ class MarketPriceService(
         return price
     }
 
-    // 네이버 금융 모바일 API — closePrice는 "71,200" 같은 콤마 문자열
+    // 네이버 금융 모바일 API — closePrice는 "71,200" 같은 콤마 문자열. 정규장 이후 NXT 시간외 체결가까지 반영돼서(Yahoo는
+    // 15:30 정규장 종가만) 증권사 앱 현재가와 같아서 국내는 이쪽을 먼저 씀
     private fun naverPrice(code: String): BigDecimal {
         val text = getJson(NAVER_BASIC_URL, code).path("closePrice").asText("").replace(",", "")
         return text.toBigDecimalOrNull() ?: throw MarketPriceException("네이버에 $code 시세가 없습니다.")

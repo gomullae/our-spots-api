@@ -39,8 +39,8 @@ class MarketPriceServiceTest {
         assertEquals(0, BigDecimal(expected).compareTo(actual), "expected $expected but was $actual")
 
     @Test
-    fun quote_whenKospi_shouldUseYahooPriceInKrw() {
-        expectJson("chart/005930.KS", yahoo("71200.0", "KRW"))
+    fun quote_whenKospi_shouldUseNaverPrice() {
+        expectJson("stock/005930/basic", """{"closePrice":"71,200"}""")
 
         val quote = service.quote(HouseholdHoldingMarket.KOSPI, "005930")
 
@@ -49,18 +49,26 @@ class MarketPriceServiceTest {
     }
 
     @Test
-    fun quote_whenKosdaq_shouldUseKqSuffix() {
-        expectJson("chart/247540.KQ", yahoo("150000.0", "KRW"))
+    fun quote_whenKosdaq_shouldUseNaverPrice() {
+        expectJson("stock/247540/basic", """{"closePrice":"150,000"}""")
 
         assertPrice("150000", service.quote(HouseholdHoldingMarket.KOSDAQ, "247540").priceKrw)
     }
 
     @Test
-    fun quote_whenYahooFailsForKorean_shouldFallBackToNaver() {
-        server.expect(requestTo(containsString("chart/005930.KS"))).andRespond(withServerError())
-        expectJson("stock/005930/basic", """{"closePrice":"71,200"}""")
+    fun quote_whenNaverFailsForKospi_shouldFallBackToYahooKsSuffix() {
+        server.expect(requestTo(containsString("stock/005930/basic"))).andRespond(withServerError())
+        expectJson("chart/005930.KS", yahoo("71200.0", "KRW"))
 
         assertPrice("71200", service.quote(HouseholdHoldingMarket.KOSPI, "005930").priceKrw)
+    }
+
+    @Test
+    fun quote_whenNaverFailsForKosdaq_shouldFallBackToYahooKqSuffix() {
+        server.expect(requestTo(containsString("stock/247540/basic"))).andRespond(withServerError())
+        expectJson("chart/247540.KQ", yahoo("150000.0", "KRW"))
+
+        assertPrice("150000", service.quote(HouseholdHoldingMarket.KOSDAQ, "247540").priceKrw)
     }
 
     @Test
