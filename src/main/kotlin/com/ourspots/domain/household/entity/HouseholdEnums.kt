@@ -43,5 +43,5 @@ enum class HouseholdAutoDebitSource {
 enum class HouseholdHoldingKind { STOCK, CASH }
 
 // 종목 시세 조회 시장 — 이 값과 symbol(종목 코드)로 시세 출처/티커를 결정(MarketPriceService).
-// KOSPI/KOSDAQ: 국내 주식·ETF(6자리 코드), US: 미국 주식(달러 → 원화 환산), CRYPTO: 거래소 현물 코인(BTC/ETH/XRP 등)
-enum class HouseholdHoldingMarket { KOSPI, KOSDAQ, US, CRYPTO }
+// KR: 국내 주식·ETF(코스피/코스닥 구분 없이 6자리 코드 — 2026-12-16 통합), US: 미국 주식(달러 → 원화 환산), CRYPTO: 거래소 현물 코인(BTC/ETH/XRP 등)
+enum class HouseholdHoldingMarket { KR, US, CRYPTO }

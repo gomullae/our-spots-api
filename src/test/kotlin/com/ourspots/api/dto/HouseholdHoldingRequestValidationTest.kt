@@ -34,12 +34,12 @@ class HouseholdHoldingRequestValidationTest {
 
     @Test
     fun trackedStock_withMarketSymbolAndQuantity_shouldBeValid() {
-        assertTrue(messages(stock(HouseholdHoldingMarket.KOSPI, "005930", BigDecimal("10"), BigDecimal("95500"))).isEmpty())
+        assertTrue(messages(stock(HouseholdHoldingMarket.KR, "005930", BigDecimal("10"), BigDecimal("95500"))).isEmpty())
     }
 
     @Test
     fun trackedStock_whenOnlySomeTrackingFieldsPresent_shouldBeInvalid() {
-        val onlyMarket = messages(stock(market = HouseholdHoldingMarket.KOSPI))
+        val onlyMarket = messages(stock(market = HouseholdHoldingMarket.KR))
         val missingQuantity = messages(stock(market = HouseholdHoldingMarket.US, symbol = "CPNG"))
         val missingMarket = messages(stock(symbol = "CPNG", quantity = BigDecimal.ONE))
 
@@ -57,8 +57,8 @@ class HouseholdHoldingRequestValidationTest {
 
     @Test
     fun symbol_whenContainsIllegalCharacters_shouldBeInvalid() {
-        assertTrue(messages(stock(HouseholdHoldingMarket.KOSPI, "../admin", BigDecimal.ONE)).isNotEmpty())
-        assertTrue(messages(stock(HouseholdHoldingMarket.KOSPI, "삼성전자", BigDecimal.ONE)).isNotEmpty())
+        assertTrue(messages(stock(HouseholdHoldingMarket.KR, "../admin", BigDecimal.ONE)).isNotEmpty())
+        assertTrue(messages(stock(HouseholdHoldingMarket.KR, "삼성전자", BigDecimal.ONE)).isNotEmpty())
     }
 
     @Test

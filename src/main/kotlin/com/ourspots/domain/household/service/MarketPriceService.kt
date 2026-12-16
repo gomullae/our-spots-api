@@ -22,7 +22,7 @@ class MarketPriceException(message: String) : RuntimeException(message)
 data class MarketQuote(val priceKrw: BigDecimal, val fxRate: BigDecimal?)
 
 // 투자 현황 종목의 현재가(원화)를 외부 시세 API에서 가져옴 — 지연 시세여도 상관없는 용도라 키가 필요 없는 공개 엔드포인트만 사용.
-// 한 곳이 막혀도 되도록 시장별로 출처를 이중화: 국내 = 네이버 금융 → Yahoo / 코인 = 업비트 → Yahoo / 미국 = Yahoo(+환율은 Yahoo → Frankfurter)
+// 한 곳이 막혀도 되도록 시장별로 출처를 이중화: 국내 = 네이버 금융 → Yahoo(.KS → .KQ) / 코인 = 업비트 → Yahoo / 미국 = Yahoo(+환율은 Yahoo → Frankfurter)
 // Yahoo/네이버는 비공식 엔드포인트라 언제든 막히거나 바뀔 수 있음 — 실패하면 호출부가 그 종목만 이전 값을 유지함
 @Service
 class MarketPriceService(
@@ -52,11 +52,9 @@ class MarketPriceService(
         if (!SYMBOL_REGEX.matches(code)) throw MarketPriceException("종목 코드 형식이 올바르지 않습니다.")
 
         return when (market) {
-            HouseholdHoldingMarket.KOSPI -> MarketQuote(
-                firstSuccess("$code 시세", { naverPrice(code) }, { yahooKrwPrice("$code.KS") }), null
-            )
-            HouseholdHoldingMarket.KOSDAQ -> MarketQuote(
-                firstSuccess("$code 시세", { naverPrice(code) }, { yahooKrwPrice("$code.KQ") }), null
+            // 네이버는 코스피/코스닥 구분 없이 코드만으로 조회됨. Yahoo는 거래소 접미사가 필요해서 .KS(코스피) 다음 .KQ(코스닥) 순으로 시도
+            HouseholdHoldingMarket.KR -> MarketQuote(
+                firstSuccess("$code 시세", { naverPrice(code) }, { yahooKrwPrice("$code.KS") }, { yahooKrwPrice("$code.KQ") }), null
             )
             HouseholdHoldingMarket.CRYPTO -> MarketQuote(
                 firstSuccess("$code 시세", { upbitPrice(code) }, { yahooKrwPrice("$code-KRW") }), null

@@ -39,36 +39,30 @@ class MarketPriceServiceTest {
         assertEquals(0, BigDecimal(expected).compareTo(actual), "expected $expected but was $actual")
 
     @Test
-    fun quote_whenKospi_shouldUseNaverPrice() {
+    fun quote_whenKorean_shouldUseNaverPrice() {
         expectJson("stock/005930/basic", """{"closePrice":"71,200"}""")
 
-        val quote = service.quote(HouseholdHoldingMarket.KOSPI, "005930")
+        val quote = service.quote(HouseholdHoldingMarket.KR, "005930")
 
         assertPrice("71200", quote.priceKrw)
         assertNull(quote.fxRate)
     }
 
     @Test
-    fun quote_whenKosdaq_shouldUseNaverPrice() {
-        expectJson("stock/247540/basic", """{"closePrice":"150,000"}""")
-
-        assertPrice("150000", service.quote(HouseholdHoldingMarket.KOSDAQ, "247540").priceKrw)
-    }
-
-    @Test
-    fun quote_whenNaverFailsForKospi_shouldFallBackToYahooKsSuffix() {
+    fun quote_whenNaverFailsForKorean_shouldFallBackToYahooKsSuffix() {
         server.expect(requestTo(containsString("stock/005930/basic"))).andRespond(withServerError())
         expectJson("chart/005930.KS", yahoo("71200.0", "KRW"))
 
-        assertPrice("71200", service.quote(HouseholdHoldingMarket.KOSPI, "005930").priceKrw)
+        assertPrice("71200", service.quote(HouseholdHoldingMarket.KR, "005930").priceKrw)
     }
 
     @Test
-    fun quote_whenNaverFailsForKosdaq_shouldFallBackToYahooKqSuffix() {
+    fun quote_whenNaverAndYahooKsFail_shouldFallBackToYahooKqSuffixForKosdaqStocks() {
         server.expect(requestTo(containsString("stock/247540/basic"))).andRespond(withServerError())
+        server.expect(requestTo(containsString("chart/247540.KS"))).andRespond(withServerError())
         expectJson("chart/247540.KQ", yahoo("150000.0", "KRW"))
 
-        assertPrice("150000", service.quote(HouseholdHoldingMarket.KOSDAQ, "247540").priceKrw)
+        assertPrice("150000", service.quote(HouseholdHoldingMarket.KR, "247540").priceKrw)
     }
 
     @Test
@@ -115,15 +109,16 @@ class MarketPriceServiceTest {
 
     @Test
     fun quote_whenAllSourcesFail_shouldThrow() {
-        server.expect(requestTo(containsString("chart/005930.KS"))).andRespond(withServerError())
         server.expect(requestTo(containsString("stock/005930/basic"))).andRespond(withServerError())
+        server.expect(requestTo(containsString("chart/005930.KS"))).andRespond(withServerError())
+        server.expect(requestTo(containsString("chart/005930.KQ"))).andRespond(withServerError())
 
-        assertFailsWith<MarketPriceException> { service.quote(HouseholdHoldingMarket.KOSPI, "005930") }
+        assertFailsWith<MarketPriceException> { service.quote(HouseholdHoldingMarket.KR, "005930") }
     }
 
     @Test
     fun quote_whenSymbolHasIllegalCharacters_shouldRejectWithoutCallingApi() {
-        assertFailsWith<MarketPriceException> { service.quote(HouseholdHoldingMarket.KOSPI, "../admin") }
+        assertFailsWith<MarketPriceException> { service.quote(HouseholdHoldingMarket.KR, "../admin") }
         server.verify()
     }
 }
