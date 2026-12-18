@@ -3,6 +3,7 @@ package com.ourspots.domain.household.service
 import com.ourspots.api.dto.HouseholdHoldingRequest
 import com.ourspots.common.exception.ServiceUnavailableException
 import com.ourspots.common.notification.TelegramNotificationService
+import com.ourspots.domain.household.entity.HouseholdHistoryAction
 import com.ourspots.domain.household.entity.HouseholdHolding
 import com.ourspots.domain.household.entity.HouseholdHoldingHistory
 import com.ourspots.domain.household.entity.HouseholdHoldingKind
@@ -286,6 +287,40 @@ class HouseholdHoldingServiceTest {
         }
 
         @Test
+        fun refreshPrice_whenChanged_shouldKeepOnlyLastRefreshHistoryOfTheDayAndPruneOldOnes() {
+            val samsung = tracked(1, "삼성전자", HouseholdHoldingMarket.KR, "005930", "10", 700_000L)
+            every { holdingRepository.findById(1L) } returns Optional.of(samsung)
+            every { marketPriceService.quote(any(), any()) } returns MarketQuote(BigDecimal("71200"), null)
+            val savedHistory = slot<HouseholdHoldingHistory>()
+            every { historyRepository.save(capture(savedHistory)) } returns mockk(relaxed = true)
+            val since = slot<LocalDateTime>()
+            val cutoff = slot<LocalDateTime>()
+            every { historyRepository.deleteByHoldingIdAndActionSince(1L, HouseholdHistoryAction.REFRESH, capture(since)) } returns 1
+            every { historyRepository.deleteOlderThan(1L, capture(cutoff)) } returns 0
+
+            service.refreshPrice(1L)
+
+            // 같은 날 앞선 REFRESH 이력은 오늘 0시 기준으로 지우고 새 REFRESH 이력 하나만 남김
+            assertEquals(HouseholdHistoryAction.REFRESH, savedHistory.captured.action)
+            assertEquals(LocalDate.now().atStartOfDay(), since.captured)
+            // 보관 기간(6개월) 넘은 이력은 같이 정리
+            assertTrue(cutoff.captured.isBefore(LocalDateTime.now().minusMonths(5)))
+            assertTrue(cutoff.captured.isAfter(LocalDateTime.now().minusMonths(7)))
+        }
+
+        @Test
+        fun refreshPrice_whenHistoryCleanupFails_shouldStillSucceed() {
+            val samsung = tracked(1, "삼성전자", HouseholdHoldingMarket.KR, "005930", "10", 700_000L)
+            every { holdingRepository.findById(1L) } returns Optional.of(samsung)
+            every { marketPriceService.quote(any(), any()) } returns MarketQuote(BigDecimal("71200"), null)
+            every { historyRepository.deleteOlderThan(any(), any()) } throws IllegalStateException("db down")
+
+            val result = service.refreshPrice(1L)
+
+            assertEquals(712_000L, result.evaluation)
+        }
+
+        @Test
         fun refreshPrice_whenEvaluationUnchanged_shouldRefreshTimestampButSkipHistory() {
             val old = LocalDateTime.of(2026, 1, 1, 0, 0)
             val samsung = tracked(1, "삼성전자", HouseholdHoldingMarket.KR, "005930", "10", 712_000L).also { it.priceUpdatedAt = old }
@@ -297,6 +332,9 @@ class HouseholdHoldingServiceTest {
             assertTrue(samsung.priceUpdatedAt.isAfter(old))
             assertEquals(false, result.changed)
             verify(exactly = 0) { historyRepository.save(any<HouseholdHoldingHistory>()) }
+            // 값이 그대로면 같은 날 이력을 건드리지 않지만 오래된 이력 정리는 계속함
+            verify(exactly = 0) { historyRepository.deleteByHoldingIdAndActionSince(any(), any(), any()) }
+            verify(exactly = 1) { historyRepository.deleteOlderThan(1L, any()) }
         }
 
         @Test
@@ -400,6 +438,20 @@ class HouseholdHoldingServiceTest {
             service.sendSummary(today)
 
             verify(exactly = 1) { telegramNotificationService.notifyHoldingSummary(any()) }
+        }
+    }
+
+    @Nested
+    @DisplayName("getHistory")
+    inner class GetHistory {
+
+        @Test
+        fun getHistory_shouldLoadOnlyLatestTenEntries() {
+            every { historyRepository.findByHoldingId(1L, any()) } returns emptyList()
+
+            service.getHistory(1L)
+
+            verify(exactly = 1) { historyRepository.findByHoldingId(1L, match { it.pageNumber == 0 && it.pageSize == 10 }) }
         }
     }
 

@@ -10,7 +10,8 @@ enum class HouseholdAssetKind { ASSET, LIABILITY }
 // 대상자 — 부부 개인 지출(JINWOO/CHOYOUNG) + 가족 공용 지출(FAMILY) 3개
 enum class HouseholdPayer { JINWOO, CHOYOUNG, FAMILY }
 
-enum class HouseholdHistoryAction { CREATE, UPDATE, DELETE, RESTORE }
+// REFRESH: 투자 종목의 시세 갱신으로 평가금액만 바뀐 이력(household_holding_history 전용) — 같은 날 여러 번이면 마지막 것만 남김
+enum class HouseholdHistoryAction { CREATE, UPDATE, DELETE, RESTORE, REFRESH }
 
 // HouseholdHistory 한 테이블이 HouseholdIncome/HouseholdBudgetItem 두 종류를 다 기록하기 위한 구분자
 enum class HouseholdHistoryItemType { INCOME, BUDGET_ITEM }

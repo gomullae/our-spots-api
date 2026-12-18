@@ -22,6 +22,7 @@ import com.ourspots.domain.household.entity.HouseholdPayer
 import com.ourspots.domain.household.repository.HouseholdHoldingHistoryRepository
 import com.ourspots.domain.household.repository.HouseholdHoldingRepository
 import org.slf4j.LoggerFactory
+import org.springframework.data.domain.PageRequest
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
@@ -48,6 +49,10 @@ class HouseholdHoldingService(
         const val STALE_DAYS = 7L
         // 텔레그램 전송 직전 자동 갱신은 마지막 갱신 후 이 시간 이상 지난 종목만 시도(화면의 "시세 갱신" 버튼과 같은 기준)
         const val AUTO_REFRESH_HOURS = 24L
+        // 이력 화면에는 최근 이 개수만 보여줌
+        const val HISTORY_VIEW_LIMIT = 10
+        // 시세 갱신할 때 그 종목의 이 개월 수보다 오래된 이력은 지움
+        const val HISTORY_RETENTION_MONTHS = 6L
         const val CASH_NAME = "예수금"
         private val MONTH_DAY = DateTimeFormatter.ofPattern("M/d")
     }
@@ -120,7 +125,7 @@ class HouseholdHoldingService(
     }
 
     fun getHistory(id: Long): List<HouseholdHoldingHistoryResponse> =
-        historyRepository.findByHoldingId(id).map { HouseholdHoldingHistoryResponse.from(it) }
+        historyRepository.findByHoldingId(id, PageRequest.of(0, HISTORY_VIEW_LIMIT)).map { HouseholdHoldingHistoryResponse.from(it) }
 
     // 텔레그램 발송(외부 HTTP 호출)이 DB 트랜잭션 안에 있으면 그 시간 내내 커넥션 풀(운영 5개)의 커넥션 하나를
     // 붙잡게 되므로 트랜잭션 없이 실행 — 조회는 리포지토리 자체의 짧은 트랜잭션으로 충분함
@@ -185,8 +190,22 @@ class HouseholdHoldingService(
         holding.evaluation = newEvaluation
         holding.priceUpdatedAt = LocalDateTime.now()
         val saved = holdingRepository.save(holding)
-        if (changed) historyRepository.save(HouseholdHoldingHistory.from(saved, HouseholdHistoryAction.UPDATE))
+        recordRefreshHistory(saved, changed)
         return HoldingPriceRefreshResponse(evaluation = newEvaluation, changed = changed, fxRate = quote.fxRate)
+    }
+
+    // 시세 갱신 이력 정리 — 값이 바뀌었으면 REFRESH 이력을 남기되 같은 날 앞선 REFRESH 이력은 지워서 하루 마지막 값 하나로 합치고,
+    // 보관 기간(6개월)이 지난 이 종목의 이력도 같이 지움. 이력 정리가 실패해도 이미 저장된 시세 갱신 자체를 실패시키지 않음
+    private fun recordRefreshHistory(holding: HouseholdHolding, changed: Boolean) {
+        try {
+            if (changed) {
+                historyRepository.deleteByHoldingIdAndActionSince(holding.id, HouseholdHistoryAction.REFRESH, LocalDate.now().atStartOfDay())
+                historyRepository.save(HouseholdHoldingHistory.from(holding, HouseholdHistoryAction.REFRESH))
+            }
+            historyRepository.deleteOlderThan(holding.id, LocalDateTime.now().minusMonths(HISTORY_RETENTION_MONTHS))
+        } catch (e: Exception) {
+            logger.warn("시세 갱신 이력 정리 실패 [{}]: {}", holding.name, e.message)
+        }
     }
 
     // 알림 내용 조립 — 손익/수익률은 종목(STOCK)만 계산하고 예수금(CASH)은 별도 합계로만 보여줌
